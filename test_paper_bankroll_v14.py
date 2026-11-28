@@ -219,11 +219,17 @@ class PaperBankrollTests(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM paper_v12_trades").fetchone()[0], 0)
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM paper_v12_open_notifications").fetchone()[0], 0)
 
-    def test_open_notice_contains_frozen_policy_and_archived_notice_never_sends(self):
+    def test_compact_notice_keeps_policy_in_audit_and_archived_notice_never_sends(self):
         ident, _ = enter(self.conn, "notice")
         original = self.conn.execute("SELECT message FROM paper_v12_open_notifications").fetchone()[0]
-        for snippet in ("Gestão automática", "20%", "400,00 €", "300,00 €", "30%"):
-            self.assertIn(snippet, original)
+        self.assertIn("Total aplicado: 400,00 €", original)
+        self.assertIn("SALDOS APÓS A ENTRADA", original)
+        stored = json.loads(paper.trade_details(self.conn, ident)["bankroll_evidence_json"])["allocation"]
+        self.assertEqual(stored["total_cap_cents"], 40000)
+        self.assertEqual(stored["poly_reserve_cents"], 30000)
+        self.assertEqual(stored["sx_reserve_cents"], 30000)
+        self.assertEqual(stored["policy"]["max_operation_bps"], 2000)
+        self.assertEqual(stored["policy"]["reserve_bps"], 3000)
         with self.conn:
             self.conn.execute("UPDATE paper_v12_trades SET status='RESET_ARCHIVED' WHERE id=?", (ident,))
         with patch.object(paper, "send_telegram_notice") as sender:

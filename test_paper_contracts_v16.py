@@ -141,10 +141,10 @@ class PaperContractTests(unittest.TestCase):
     def test_not_team_notice_includes_draw_and_conditional_rules(self):
         ident = self.book(build_soccer_fixture(self.now)[0])
         text = paper.format_open_message(self.conn, ident)
-        self.assertIn("Manchester United FC não vence (inclui empate) [No]", text)
+        self.assertIn("Polymarket: Manchester United FC não vence (inclui empate)", text)
         self.assertIn("90 minutos e compensação", text)
-        self.assertIn("Margem condicional", text)
-        self.assertIn("exigem revisão", text)
+        self.assertIn("Previsão sujeita à liquidação normal nas duas plataformas.", text)
+        self.assertNotIn("[No]", text)
         self.assertNotIn("Equipa: No", text)
         self.assertEqual(self.conn.execute(
             "SELECT COUNT(*) FROM paper_v12_open_notifications WHERE trade_id=?", (ident,)).fetchone()[0], 1)

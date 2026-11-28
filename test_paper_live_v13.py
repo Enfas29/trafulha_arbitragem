@@ -85,10 +85,10 @@ class LiveLedgerTests(unittest.TestCase):
             "SELECT message,sent_epoch FROM paper_v12_open_notifications WHERE trade_id=?", (ident,)
         ).fetchone()
         self.assertIsNone(sent)
-        for expected in ("EM DIRETO confirmado", "30-28", "2.º período",
-                         "Polymarket 1,00 s", "SX Bet 3,00 s", "Hipótese após revalidação",
-                         "não execução real", "Início previsto:", "Carteira Polymarket:",
-                         "Carteira SX Bet:", "APOSTA VIRTUAL"):
+        for expected in ("🔴 EM DIRETO", "30-28", "2.º período",
+                         "Início:", "Polymarket:", "SX Bet:", "APOSTA VIRTUAL",
+                         "SALDOS APÓS A ENTRADA", "Simulação", "odds indicativas",
+                         "Previsão sujeita à liquidação normal nas duas plataformas."):
             self.assertIn(expected, message)
 
     def test_live_requires_evidence_and_price_deadline_even_for_direct_entry(self):

@@ -165,11 +165,11 @@ class PaperLifecycleTests(unittest.TestCase):
             row = paper.trade_details(conn, ident)
             self.assertEqual((row["game_start_epoch"], row["poly_token_id"], row["sx_outcome_one"]), (epoch, "token-one", 0))
             opening = conn.execute("SELECT message FROM paper_v12_open_notifications").fetchone()[0]
-            self.assertIn("01/07/2026 13:00 (Portugal)", opening)
+            self.assertIn("Início: 01/07/2026 13:00 (Portugal)", opening)
             paper.settle_verified_outcomes(conn, ident, True, False, evidence_for(conn, ident), now_epoch=epoch + 7200)
             closing = paper.format_settlement_message(conn, ident)
-            self.assertIn("01/07/2026 15:00 (Portugal)", closing)
-            self.assertIn("01/07/2026 13:00 (Portugal)", closing)
+            self.assertIn("Fecho: 01/07/2026 15:00 (Portugal)", closing)
+            self.assertIn("Jogo: 01/07/2026 13:00 (Portugal)", closing)
         finally:
             conn.close()
 

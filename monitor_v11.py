@@ -43,7 +43,7 @@ import decision_audit_v15 as decision_audit
 import market_contracts_v16 as contracts
 
 LOG = logging.getLogger("monitor_v11")
-APP_VERSION = "16.0.1"
+APP_VERSION = "16.0.2"
 CATALOG_GAMES = None
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 

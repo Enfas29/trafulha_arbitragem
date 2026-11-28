@@ -14,6 +14,7 @@ import json
 import logging
 import math
 import os
+import re
 import shutil
 import sqlite3
 import time
@@ -1011,9 +1012,63 @@ def _selection_display(record, platform, contract=None):
     raw = record[platform + "_side"]
     display = contract.get(platform + "_display")
     if isinstance(display, str) and display.strip():
-        display = " ".join(display.split())[:300]
-        return f"{display} [{raw}]"
-    return raw
+        return " ".join(display.split())[:300]
+    return " ".join(str(raw).split())[:300]
+
+
+def _compact_table(headers, rows):
+    """Small numeric table; long selection names stay outside the columns."""
+    widths = [max(len(row[i]) for row in (headers, *rows))
+              for i in range(len(headers))]
+    return "\n".join(
+        "  ".join(value.ljust(widths[i]) if i == 0 else value.rjust(widths[i])
+                  for i, value in enumerate(row)).rstrip()
+        for row in (headers, *rows)
+    )
+
+
+def _wallet_table(balances):
+    return _compact_table(("Plataforma", "Livre €"), (
+        ("Polymarket", eur(balances["poly"])[:-2]),
+        ("SX Bet", eur(balances["sx"])[:-2]),
+    ))
+
+
+def _profit_display(profit_cents, total_cents):
+    amount = f"{'+' if profit_cents > 0 else ''}{eur(profit_cents)}"
+    if total_cents <= 0:
+        return amount  # Legacy records cannot invent a percentage without a debit.
+    percentage = f"{100 * profit_cents / total_cents:+.2f}".replace(".", ",")
+    return f"{amount} ({percentage}%)"
+
+
+def _game_line(record):
+    icon = {"soccer": "⚽", "tennis": "🎾", "basketball": "🏀",
+            "hockey": "🏒", "american_football": "🏈", "baseball": "⚾",
+            "cricket": "🏏", "esports": "🎮", "combat": "🥊"}.get(record["sport"], "🏟️")
+    return f"{icon} {' '.join(record['event'].split())}"
+
+
+def _phase_line(record):
+    if record["stage"] != "LIVE_CONFIRMADO":
+        return {"PRE_JOGO": "📌 PRÉ-JOGO",
+                "LIVE_NAO_CONFIRMADO": "📌 DIRETO NÃO CONFIRMADO"}.get(
+                    record["stage"], f"📌 {record['stage']}")
+    parts = ["🔴 EM DIRETO"]
+    try:
+        evidence = json.loads(record["entry_evidence_json"] or "{}")
+    except (TypeError, ValueError):
+        evidence = {}
+    if isinstance(evidence, dict):
+        for field in ("score", "period"):
+            value = next((evidence.get(name) for name in (field, "poly_" + field)
+                          if evidence.get(name) is not None), None)
+            if type(value) in (str, int) and str(value).strip():
+                value = " ".join(str(value).split())[:120]
+                if field == "period" and record["sport"] == "soccer":
+                    value = {"1H": "1.ª parte", "2H": "2.ª parte", "HT": "Intervalo"}.get(value, value)
+                parts.append(value)
+    return " · ".join(parts)
 
 
 def format_open_message(conn, trade_id, odds_poly=None, odds_sx=None,
@@ -1023,107 +1078,47 @@ def format_open_message(conn, trade_id, odds_poly=None, odds_sx=None,
     if record is None or record["status"] != "OPEN_CONDITIONAL":
         raise ValueError("Operação virtual aberta não encontrada")
     def odds(value):
-        return f" | odd {value:.2f}".replace(".", ",") if value is not None else ""
+        number = _finite_number(value)
+        return f"{number:.2f}".replace(".", ",") if number is not None and number > 0 else "—"
 
+    total = record["poly_debit_cents"] + record["sx_debit_cents"]
     game_time = _portugal_time(game_start if game_start is not None else record["game_start_epoch"])
     balances = free_balances(conn)
-    bankroll_lines = []
-    if record["bankroll_evidence_json"]:
-        try:
-            saved_budget = json.loads(record["bankroll_evidence_json"])["allocation"]
-            policy = saved_budget["policy"]
-            reserve_pct = f"{policy['reserve_bps'] / 100:g}".replace(".", ",")
-            operation_pct = f"{policy['max_operation_bps'] / 100:g}".replace(".", ",")
-            bankroll_lines = [
-                f"🧮 Gestão automática: até {operation_pct}% da banca contabilizada por operação.",
-                f"💶 Teto disponível nesta entrada: {eur(saved_budget['total_cap_cents'])}.",
-                f"🛟 Reserva mínima ({reserve_pct}% por carteira): "
-                f"Polymarket {eur(saved_budget['poly_reserve_cents'])} · "
-                f"SX Bet {eur(saved_budget['sx_reserve_cents'])}.",
-                "ℹ️ O valor pode ser menor devido a liquidez, margem ou capital já reservado.",
-            ]
-        except (KeyError, TypeError, ValueError):
-            # A legacy/invalid audit field cannot invent a displayed policy.
-            bankroll_lines = []
-    phase = "EM DIRETO confirmado" if record["stage"] == "LIVE_CONFIRMADO" else record["stage"]
     contract = _display_contract(record)
     contract_lines = []
     if contract:
         scope = {
-            "soccer_regulation_90": "90 minutos e compensação; inclui o empate",
+            "soccer_regulation_90": "90 minutos e compensação · inclui empate",
             "hockey_full_game_ot_so": "Jogo completo, incluindo prolongamento e desempate",
         }.get(contract.get("scope"), "Âmbito guardado na operação")
-        contract_lines = [
-            f"📋 Regras comparadas: {scope}.",
-            "ℹ️ Margem condicional à resolução normal nas duas plataformas.",
-            "ℹ️ Anulações, adiamentos e resultados excecionais podem seguir regras diferentes; exigem revisão.",
-        ]
-    fee_lines = []
-    if record["fee_evidence_json"]:
-        fee_lines = [
-            f"🧮 Taxa Polymarket simulada, incluída no débito: {eur(record['poly_fee_cents'])}",
-            f"🧮 Comissão SX se vencer, descontada no crédito: {eur(record['sx_payout_fee_cents'])}",
-            f"💵 Crédito líquido se vencer Polymarket: {eur(record['poly_net_payout_cents'])}",
-            f"💵 Crédito líquido se vencer SX Bet: {eur(record['sx_net_payout_cents'])}",
-            "ℹ️ Margem calculada pelo menor dos dois retornos líquidos.",
-        ]
-    live_lines = []
-    if record["stage"] == "LIVE_CONFIRMADO":
-        try:
-            evidence = json.loads(record["entry_evidence_json"] or "{}")
-        except (TypeError, ValueError):
-            evidence = {}
-        if isinstance(evidence, dict):
-            for label, names in (("Marcador observado", ("score", "poly_score")),
-                                 ("Período observado", ("period", "poly_period"))):
-                value = next((evidence.get(name) for name in names
-                              if evidence.get(name) is not None), None)
-                if type(value) in (str, int) and str(value).strip():
-                    text = " ".join(str(value).split())[:120]
-                    live_lines.append(f"🏟️ {label}: {text}")
-            delay_poly = _finite_number(evidence.get("poly_delay_ms"))
-            delay_sx = _finite_number(evidence.get("sx_delay_ms"))
-            if delay_poly is not None and delay_sx is not None:
-                poly_text = f"{delay_poly / 1000:.2f}".replace(".", ",")
-                sx_text = f"{delay_sx / 1000:.2f}".replace(".", ",")
-                live_lines.append(
-                    f"⏱️ Atrasos considerados: Polymarket {poly_text} s · SX Bet {sx_text} s"
-                )
-        live_lines.append("ℹ️ Hipótese após revalidação; não execução real.")
+        contract_lines = [f"📋 {scope}"]
     message = [
         f"🧪 {'DEMONSTRAÇÃO FICTÍCIA' if demo else 'APOSTA VIRTUAL'} #{trade_id}",
-        f"🏟️ {record['event']}",
-        f"📅 Início previsto: {game_time}",
-        f"🕒 Registo: {time.strftime('%d/%m/%Y %H:%M:%S UTC', time.gmtime(record['created_epoch']))}",
-        f"🏷️ Modalidade: {record['sport']} | fase: {phase}",
+        _game_line(record),
+        _phase_line(record),
+        f"📅 Início: {game_time}",
         *contract_lines,
-        *live_lines,
         "",
-        "1️⃣ POLYMARKET",
-        f"{'Seleção' if contract else 'Equipa'}: {_selection_display(record, 'poly', contract)}{odds(odds_poly)}",
-        f"Valor retirado: {eur(record['poly_debit_cents'])}",
+        _compact_table(("Plataforma", "Valor €", "Odd"), (
+            ("Polymarket", eur(record["poly_debit_cents"])[:-2], odds(odds_poly)),
+            ("SX Bet", eur(record["sx_debit_cents"])[:-2], odds(odds_sx)),
+        )),
+        f"Polymarket: {_selection_display(record, 'poly', contract)}",
+        f"SX Bet: {_selection_display(record, 'sx', contract)}",
         "",
-        "2️⃣ SX BET",
-        f"{'Seleção' if contract else 'Equipa'}: {_selection_display(record, 'sx', contract)}{odds(odds_sx)}",
-        f"Valor retirado: {eur(record['sx_debit_cents'])}",
+        f"💶 Total aplicado: {eur(total)}",
+        f"📈 Lucro previsto: {_profit_display(record['conditional_profit_cents'], total)}",
+        f"💵 Retorno previsto: {eur(record['conditional_payout_cents'])}",
+        "⏳ Aguarda liquidação",
+        *(["⚠️ Margem baixa · experimental"]
+          if record["conditional_profit_cents"] / total < 0.015 else []),
         "",
-        "ℹ️ Odds indicadas: melhor nível de compra REST, NÃO execução confirmada.",
-        f"💶 Total aplicado: {eur(record['poly_debit_cents'] + record['sx_debit_cents'])}",
-        *fee_lines,
-        *bankroll_lines,
-        "💰 SALDOS (antes → depois)",
-        f"Carteira Polymarket: {eur(balances['poly'] + record['poly_debit_cents'])} → {eur(balances['poly'])}",
-        f"Carteira SX Bet: {eur(balances['sx'] + record['sx_debit_cents'])} → {eur(balances['sx'])}",
+        "💰 SALDOS APÓS A ENTRADA",
+        _wallet_table(balances),
         "",
-        "⏳ Resultado: AGUARDA LIQUIDAÇÃO",
-        f"📈 Lucro condicional previsto: {eur(record['conditional_profit_cents'])}",
-        f"💵 Pagamento virtual condicional: {eur(record['conditional_payout_cents'])}",
-        f"📊 ROI condicional: {100 * record['conditional_profit_cents'] / (record['poly_debit_cents'] + record['sx_debit_cents']):+.2f}%"
-        + (" · 🧪 MARGEM BAIXA / EXPERIMENTAL" if
-           record["conditional_profit_cents"] /
-           (record["poly_debit_cents"] + record["sx_debit_cents"]) < 0.015
-           else ""),
-        "🔒 Apenas dinheiro fictício. Sem apostas reais.",
+        "🔒 Simulação · odds indicativas" +
+        (" · taxas incluídas." if record["fee_evidence_json"] else "."),
+        "Previsão sujeita à liquidação normal nas duas plataformas.",
     ]
     return "\n".join(message)
 
@@ -1139,48 +1134,37 @@ def _settlement_message(record, balances_after, balances_before=None, demo=False
     poly_credit = int(record["poly_credit_cents"]) if record["poly_credit_cents"] is not None else payout if poly_won else 0
     sx_credit = int(record["sx_credit_cents"]) if record["sx_credit_cents"] is not None else payout if sx_won else 0
     net = int(record["realized_profit_cents"])
+    total = int(record["poly_debit_cents"]) + int(record["sx_debit_cents"])
     lines = [
         f"🏁 {'RESULTADO DEMONSTRATIVO' if demo else 'RESULTADO VIRTUAL CONFIRMADO'} #{record['id']}",
-        f"🏟️ {record['event']}",
-        f"📅 Início previsto: {_portugal_time(record['game_start_epoch'])}",
-        f"🕒 Liquidação: {_portugal_time(record['settled_epoch'])}",
+        _game_line(record),
+        f"📅 Jogo: {_portugal_time(record['game_start_epoch'])}",
+        f"🕒 Fecho: {_portugal_time(record['settled_epoch'])}",
+        "",
     ]
     if winner_platform in ("poly", "sx"):
         winner = _selection_display(record, "poly" if poly_won else "sx")
-        platform = "POLYMARKET" if poly_won else "SX BET"
-        loser = "SX BET" if poly_won else "POLYMARKET"
-        lines.extend([
-            f"🏆 Venceu: {winner}",
-            f"✅ Paga a carteira: {platform}",
-            f"❌ A outra aposta ({loser}) perdeu",
-        ])
+        platform = "Polymarket" if poly_won else "SX Bet"
+        lines.append(f"🏆 {platform}: {winner}")
     else:
         lines.append("ℹ️ As duas seleções venceram." if poly_won else "ℹ️ As duas seleções perderam.")
-        lines.append("Resultados tratados separadamente por plataforma.")
     lines.extend([
-        f"Polymarket: {'vitória' if poly_won else 'derrota'} | crédito {eur(poly_credit)}",
-        f"SX Bet: {'vitória' if sx_won else 'derrota'} | crédito {eur(sx_credit)}",
-        f"💸 Valor creditado: {eur(poly_credit + sx_credit)}",
-        f"{'✅' if net >= 0 else '🔴'} Resultado líquido: {'+' if net > 0 else ''}{eur(net)}",
+        _compact_table(("Plataforma", "Recebido €"), (
+            ("Polymarket", eur(poly_credit)[:-2]),
+            ("SX Bet", eur(sx_credit)[:-2]),
+        )),
         "",
+        f"💶 Total aplicado: {eur(total)}",
+        f"💵 Total recebido: {eur(poly_credit + sx_credit)}",
+        f"{'✅' if net >= 0 else '🔴'} Resultado líquido: {_profit_display(net, total)}",
+        "",
+        "💰 SALDOS APÓS O FECHO" if balances_before is not None else
+        "💰 SALDOS ATUAIS (saldo no fecho indisponível)",
+        _wallet_table(balances_after),
+        "",
+        "🔒 Simulação · valores líquidos de taxas." if record["fee_evidence_json"] else
+        "🔒 Simulação.",
     ])
-    if record["fee_evidence_json"]:
-        fee = int(record["sx_payout_fee_cents"]) if sx_won else 0
-        lines.append(f"🧮 Comissão SX simulada neste fecho: {eur(fee)} (já descontada).")
-    if balances_before is not None:
-        lines.extend([
-            "💰 SALDOS (antes → depois)",
-            f"Carteira Polymarket: {eur(balances_before['poly'])} → {eur(balances_after['poly'])}",
-            f"Carteira SX Bet: {eur(balances_before['sx'])} → {eur(balances_after['sx'])}",
-        ])
-    else:
-        # Operações liquidadas antes desta migração não têm snapshot histórico.
-        lines.extend([
-            "💰 SALDOS ATUAIS (snapshot do fecho antigo indisponível)",
-            f"Carteira Polymarket: {eur(balances_after['poly'])}",
-            f"Carteira SX Bet: {eur(balances_after['sx'])}",
-        ])
-    lines.append("🔒 Resultado simulado, não houve apostas reais.")
     return "\n".join(lines)
 
 
@@ -1199,6 +1183,23 @@ def format_settlement_message(conn, trade_id, demo=False):
     return _settlement_message(record, free_balances(conn), demo=demo)
 
 
+def _telegram_table_entities(message):
+    """Style only numeric tables; frozen text and arbitrary labels stay literal.
+
+    Telegram counts UTF-16 units, not Python characters. No HTML/Markdown
+    parsing is enabled, so older outbox messages retain their exact text.
+    """
+    pattern = (
+        r"(?m)^Plataforma +(?:Valor € +Odd|Livre €|Recebido €)\n"
+        r"Polymarket +[0-9.,-]+(?: +(?:[0-9.,]+|—))?\n"
+        r"SX Bet +[0-9.,-]+(?: +(?:[0-9.,]+|—))?(?=\n|$)"
+    )
+    return [{"type": "pre",
+             "offset": len(message[:match.start()].encode("utf-16-le")) // 2,
+             "length": len(match.group().encode("utf-16-le")) // 2}
+            for match in re.finditer(pattern, message)]
+
+
 def send_telegram_notice(message):
     """Enviar Telegram sem expor token de API em erros ou logs."""
     token = os.getenv("TELEGRAM_TOKEN", "").strip()
@@ -1208,10 +1209,13 @@ def send_telegram_notice(message):
         return False
     try:
         import requests
+        payload = {"chat_id": chat, "text": message, "disable_web_page_preview": True}
+        entities = _telegram_table_entities(message)
+        if entities:
+            payload["entities"] = entities
         response = requests.post(
             f"https://api.telegram.org/bot{token}/sendMessage",
-            json={"chat_id": chat, "text": message,
-                  "disable_web_page_preview": True},
+            json=payload,
             timeout=12,
         )
         return response.status_code == 200 and response.json().get("ok") is True
@@ -1657,14 +1661,14 @@ def self_test():
         assert paper_summary(db)["open_trades"] == 1
         opening = format_open_message(db, ident, odds_poly=2.33, odds_sx=2.0)
         assert "Polymarket" in opening and "SX Bet" in opening
-        assert "Valor retirado" in opening and "AGUARDA LIQUIDAÇÃO" in opening
-        assert "Carteira Polymarket" in opening and "Carteira SX Bet" in opening
+        assert "Valor €" in opening and "Aguarda liquidação" in opening
+        assert "SALDOS APÓS A ENTRADA" in opening and "Livre €" in opening
         stored = db.execute(
             "SELECT message, sent_epoch, attempts FROM paper_v12_open_notifications "
             "WHERE trade_id=?", (ident,)
         ).fetchone()
         assert stored and "Lakers vs Celtics" in stored[0]
-        assert "odd 2,33" in stored[0] and stored[1] is None and stored[2] == 0
+        assert "2,33" in stored[0] and stored[1] is None and stored[2] == 0
         original_send = send_telegram_notice
         attempts = []
         try:
@@ -1697,9 +1701,9 @@ def self_test():
         assert paper_summary(db)["settled"] == 1
         assert paper_summary(db)["realized_eur"] == realized
         settling = format_settlement_message(db, ident)
-        assert "Venceu: Lakers" in settling and "POLYMARKET" in settling
+        assert "🏆 Polymarket: Lakers" in settling
         assert "Resultado líquido" in settling
-        assert "Carteira SX Bet" in settling
+        assert "SALDOS APÓS O FECHO" in settling and "SX Bet" in settling
         assert db.execute("SELECT COUNT(*) FROM paper_v12_trades").fetchone()[0] == 1
 
         # Outro jogo: desta vez vence a SX Bet; apenas a SX recebe o prémio.
@@ -1716,9 +1720,9 @@ def self_test():
         assert after["poly"] == before["poly"]
         assert after["sx"] == before["sx"] + q.payout_eur_cents
         text_result = format_settlement_message(db, ident2)
-        assert "Venceu: Celtics" in text_result
-        assert "Paga a carteira: SX BET" in text_result
-        assert "SALDOS (antes → depois)" in text_result
+        assert "🏆 SX Bet: Celtics" in text_result
+        assert "Recebido €" in text_result
+        assert "SALDOS APÓS O FECHO" in text_result
         db.close()
     print("✅ PAPER | matemática, carteiras, banca proporcional, duplicados e liquidação OK")
 

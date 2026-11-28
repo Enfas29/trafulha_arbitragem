@@ -63,15 +63,15 @@ def main():
                 assert stats["poly_free_eur"] < 1000
                 assert stats["sx_free_eur"] < 1000
                 assert any("APOSTA VIRTUAL" in msg for msg in sent), sent
-                assert any("Carteira Polymarket" in msg for msg in sent), sent
-                assert any("Carteira SX Bet" in msg for msg in sent), sent
-                assert any("AGUARDA LIQUIDAÇÃO" in msg for msg in sent), sent
+                assert any("SALDOS APÓS A ENTRADA" in msg and "Polymarket" in msg for msg in sent), sent
+                assert any("SALDOS APÓS A ENTRADA" in msg and "SX Bet" in msg for msg in sent), sent
+                assert any("Aguarda liquidação" in msg for msg in sent), sent
                 assert paper_db.execute(
                     "SELECT sent_epoch IS NOT NULL FROM paper_v12_open_notifications "
                     "WHERE trade_id=1"
                 ).fetchone()[0] == 1
                 assert sum("APOSTA VIRTUAL #1" in msg for msg in sent) == 1
-                assert "odds indicadas".lower() in " ".join(sent).lower()
+                assert "odds indicativas" in " ".join(sent).lower()
 
                 # Odds revalidadas duas vezes no mercado original.
                 # Mudança súbita de 4 cêntimos não pode abrir outra operação.
@@ -179,7 +179,7 @@ def main():
                 )
                 assert paper.free_balances(paper_db)["poly"] == poly_prior + payout
                 assert profit > 0
-                assert "Venceu: Lakers" in paper.format_settlement_message(
+                assert "Polymarket: Lakers" in paper.format_settlement_message(
                     paper_db, second_id
                 )
                 settlement_notice_sender = paper.send_telegram_notice
@@ -193,7 +193,8 @@ def main():
                     assert paper.send_settlement_once(paper_db, second_id)
                     assert len(notice_list) == 1
                     assert "RESULTADO VIRTUAL CONFIRMADO" in notice_list[0]
-                    assert "Carteira Polymarket" in notice_list[0]
+                    assert "SALDOS APÓS O FECHO" in notice_list[0]
+                    assert "Polymarket" in notice_list[0]
                 finally:
                     paper.send_telegram_notice = settlement_notice_sender
                 # A segunda liquidação da mesma operação tem de falhar.

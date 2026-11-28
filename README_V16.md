@@ -23,10 +23,32 @@ Por exemplo, Poly `No` à vitória da equipa A pode combinar com SX “A vence�
 Poly “A vence” com SX “B vence” deixaria o empate descoberto e é recusado.
 O mercado de empate também tem o seu complemento próprio.
 
-As mensagens conservam os rótulos oficiais e acrescentam o significado da
-seleção: “A não vence (inclui empate) [No]”. Os vários mercados do mesmo jogo
+As mensagens mostram o significado da seleção: “A não vence (inclui empate)”.
+Os rótulos oficiais, como `No`, ficam preservados no registo da operação.
+Os vários mercados do mesmo jogo
 não são contados como jogos diferentes. No máximo uma operação virtual por
 jogo de futebol ou hóquei pode consumir banca em cada ciclo de reset.
+
+## Mensagens compactas — V16.0.2
+
+Os novos avisos de abertura e fecho usam tabelas estreitas para os valores
+por plataforma e o saldo livre. As seleções ficam fora das colunas para
+permitir nomes compridos no telemóvel. O jogo, horário de Portugal, estado
+em direto e marcador observado aparecem no início; o lucro previsto e o
+resultado líquido realizado têm rótulos distintos.
+
+A previsão mantém o menor retorno líquido das duas plataformas. Taxas,
+regras completas, atrasos, reservas e provas continuam guardados na operação;
+o aviso mostra apenas o âmbito do mercado e uma nota sobre a simulação e
+a liquidação normal. As mensagens antigas já congeladas na outbox são
+preservadas, assim como os saldos, o histórico, os limites da banca e o reset
+já aplicado. Não há alteração de schema nem de cálculo financeiro.
+
+O envio continua a usar `sendMessage`. As tabelas são marcadas com entidades
+`pre` e índices UTF-16, conforme a
+[documentação oficial do Telegram](https://core.telegram.org/bots/api#messageentity).
+O restante texto é literal, sem interpretar HTML ou Markdown vindo dos
+nomes dos jogos. Não são enviadas mensagens de teste para o Telegram.
 
 ## Limite da margem apresentada
 
