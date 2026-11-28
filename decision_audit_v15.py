@@ -29,6 +29,10 @@ _LISBON = ZoneInfo("Europe/Lisbon")
 REASON_LABELS = {
     "contrato_nao_validado": "Regras e seleções sem equivalência normal confirmada",
     "jogo_ja_registado": "Já existe uma operação virtual neste jogo",
+    "intervalo_minimo_jogo": "A aguardar 90 segundos entre entradas no mesmo jogo",
+    "mesma_oportunidade": "Sem alteração relevante de marcador ou preços neste mercado",
+    "limite_operacoes_jogo": "Limite de três operações por jogo atingido",
+    "limite_exposicao_jogo": "Limite de exposição deste jogo atingido",
     "settlement_contract_invalid": "Certificado do contrato inválido",
     "live_contrato_invalido": "Prova de direto não corresponde ao contrato",
     "poly_settlement_contract_changed": "Regras ou identidade Polymarket alteradas",

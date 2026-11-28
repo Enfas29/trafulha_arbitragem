@@ -25,9 +25,40 @@ O mercado de empate também tem o seu complemento próprio.
 
 As mensagens mostram o significado da seleção: “A não vence (inclui empate)”.
 Os rótulos oficiais, como `No`, ficam preservados no registo da operação.
-Os vários mercados do mesmo jogo
-não são contados como jogos diferentes. No máximo uma operação virtual por
-jogo de futebol ou hóquei pode consumir banca em cada ciclo de reset.
+Os vários mercados do mesmo jogo não são contados como jogos diferentes.
+
+## V17 — várias oportunidades virtuais no mesmo jogo (28/11/2026)
+
+A regra anterior de uma única entrada por jogo de futebol/hóquei foi
+substituída por um controlo por partida válido para as modalidades com
+identificação suficiente. O robô pode registar uma nova entrada **virtual**
+no mesmo jogo após uma alteração confirmada do marcador ou período, ou
+uma alteração de pelo menos 1,5 pontos percentuais no preço implícito
+de uma das duas seleções do mesmo par, desde que a margem líquida continue
+válida depois dos custos e da nova leitura de preços.
+
+A proteção é dupla: o monitor recusa antecipadamente e o SQLite volta
+a verificar dentro de `BEGIN IMMEDIATE`, antes de qualquer débito.
+
+- **3 entradas** no máximo por jogo na banca virtual atual, incluindo as
+  anteriores à migração, mesmo que já estejam liquidadas.
+- **90 segundos** de intervalo entre duas entradas no mesmo jogo.
+- **30% do capital contabilístico total** como exposição simultânea máxima
+  por jogo; continuam os limites de 20% por entrada, 70% total, e a reserva
+  mínima de 30% por carteira.
+- Cada entrada recebe um ID e uma chave de observação únicos, e as
+  verificações de identidade, preço recente, taxas, liquidez, prova de direto,
+  atrasos oficiais e regras de liquidação continuam obrigatórias.
+- Repetições com o mesmo estado e preços são recusadas. Não se assume
+  um golo ou uma alteração de marcador a partir da hora do jogo.
+- Sem o identificador SX suficientemente completo, jogos de modalidades
+  antigas mantêm a proteção de uma só entrada por par (modo legado).
+
+O histórico e os dois saldos virtuais não são reiniciados. A migração cria
+um backup SQLite consistente, remove o índice de uma só entrada por jogo
+e cria os índices de procura por partida e deduplicação por sinal.
+Os avisos de abertura mostram "2.ª entrada neste jogo" quando aplicável.
+As odds continuam indicativas; não há execução real nem garantia de lucro.
 
 ## Mensagens compactas — V16.0.2
 

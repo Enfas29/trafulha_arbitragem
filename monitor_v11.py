@@ -43,7 +43,7 @@ import decision_audit_v15 as decision_audit
 import market_contracts_v16 as contracts
 
 LOG = logging.getLogger("monitor_v11")
-APP_VERSION = "16.0.2"
+APP_VERSION = "17.0.0"
 CATALOG_GAMES = None
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 
@@ -555,7 +555,7 @@ def confirm_paper_snapshot(pair, first_poly, first_sx, t_poly, t_sx, fx,
     if fee_failure:
         _audit_failure(audit, fee_failure)
         return None
-    allocation = paper.allocation_budget(paper_conn)
+    allocation = paper.allocation_budget(paper_conn, paper.fixture_key_for_pair(pair))
     first_q = paper.select_shadow_quote(
         first_poly, first_sx, fx,
         allocation.poly_available_cents, allocation.sx_available_cents,
@@ -618,7 +618,7 @@ def confirm_paper_snapshot(pair, first_poly, first_sx, t_poly, t_sx, fx,
         LOG.info("PAPER_RECHECK | rejeitado=%s | mudança de preço >1 cêntimo",
                  pair["key"][:36])
         return None
-    allocation = paper.allocation_budget(paper_conn)
+    allocation = paper.allocation_budget(paper_conn, paper.fixture_key_for_pair(pair))
     second_q = paper.select_shadow_quote(
         second_poly, second_sx, fx,
         allocation.poly_available_cents, allocation.sx_available_cents,
@@ -667,21 +667,24 @@ def attempt_paper_entry(pair, poly_levels, sx_levels, t_poly, t_sx, fx,
             _audit_failure(audit, "contrato_nao_validado")
             discard()
             return None, "contrato_nao_validado"
-        if paper_conn.execute("SELECT 1 FROM paper_v12_trades WHERE fixture_key=? AND status<>'RESET_ARCHIVED'",
-                              (fixture,)).fetchone():
-            _audit_failure(audit, "jogo_ja_registado")
-            discard()
-            return None, "jogo_ja_registado"
         if audit is not None:
             audit["contract_scope"] = pair["settlement_contract"].get("scope")
-
-    existing = paper_conn.execute(
-        "SELECT 1 FROM paper_v12_trades WHERE event_key=?",
-        (paper.event_key(pair),),
-    ).fetchone()
-    if existing:
+    fixture = paper.fixture_key_for_pair(pair)
+    if fixture is None and paper_conn.execute(
+            "SELECT 1 FROM paper_v12_trades WHERE event_key=?",
+            (paper.event_key(pair),)).fetchone():
         discard()
         return None, "ja_registada"
+    reason = paper.fixture_entry_block_reason(paper_conn, fixture)
+    if reason:
+        _audit_failure(audit, reason)
+        discard()
+        return None, reason
+    if fixture is not None and paper.allocation_budget(
+            paper_conn, fixture).total_cap_cents < paper.MIN_TRADE_CENTS:
+        _audit_failure(audit, "limite_exposicao_jogo")
+        discard()
+        return None, "limite_exposicao_jogo"
 
     live_evidence = None
     paper_stage = "PRE_JOGO"
@@ -689,7 +692,7 @@ def attempt_paper_entry(pair, poly_levels, sx_levels, t_poly, t_sx, fx,
         if not paper.PAPER_LIVE_ENABLED or live_candidates is None:
             discard()
             return None, "live_desativado_ou_sem_coordenador"
-        allocation = paper.allocation_budget(paper_conn)
+        allocation = paper.allocation_budget(paper_conn, paper.fixture_key_for_pair(pair))
         first_quote = paper.select_shadow_quote(
             poly_levels, sx_levels, fx,
             allocation.poly_available_cents, allocation.sx_available_cents,
