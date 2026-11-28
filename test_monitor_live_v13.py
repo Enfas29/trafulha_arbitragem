@@ -116,7 +116,7 @@ class LiveIntegrationTests(unittest.TestCase):
         self.assertGreater(result["ws_latencies"][0]["decision"], 8000)
         self.assertIn("LIVE", result["ws_latencies"][0]["sources"])
         balances = paper.free_balances(self.ledger)
-        self.assertEqual(self.scan()["paper_reasons"], {"ja_registada": 1})
+        self.assertEqual(self.scan()["paper_reasons"], {"intervalo_minimo_jogo": 1})
         self.assertEqual(paper.free_balances(self.ledger), balances)
         self.assertEqual(self.notices, [1])
         self.assertEqual(len(self.api.calls), 8)

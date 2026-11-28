@@ -108,7 +108,7 @@ class PaperContractTests(unittest.TestCase):
             second, [(.4, 1000)], [(.5, 1000)], time.monotonic(), time.monotonic(),
             1, self.conn, "PRE_JOGO", fee_context=self.quote(second).fee_context, audit=audit)
         self.assertIsNone(opened)
-        self.assertEqual(reason, "jogo_ja_registado")
+        self.assertEqual(reason, "intervalo_minimo_jogo")
 
     def test_simultaneous_different_propositions_cannot_both_debit(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -250,10 +250,12 @@ class PaperContractTests(unittest.TestCase):
                 reset.reset_virtual_bankroll(conn, "synthetic-v15-reset")
                 new_trade(conn, "current", open_notice=True)
                 # Reconstruct the previous deployed schema with its real data.
-                conn.execute("DROP INDEX paper_v16_fixture_once")
-                conn.execute("ALTER TABLE paper_v12_trades DROP COLUMN fixture_key")
-                conn.execute("ALTER TABLE paper_v12_trades DROP COLUMN contract_evidence_json")
-                conn.execute("DELETE FROM paper_v13_migrations WHERE version=17")
+                conn.execute("DROP INDEX paper_v18_fixture_lookup")
+                conn.execute("DROP INDEX paper_v18_signal_unique")
+                for col in ("entry_signal_key", "entry_poly_price", "entry_sx_price",
+                            "fixture_key", "contract_evidence_json"):
+                    conn.execute(f"ALTER TABLE paper_v12_trades DROP COLUMN {col}")
+                conn.execute("DELETE FROM paper_v13_migrations WHERE version IN (17,18)")
                 conn.execute("INSERT OR IGNORE INTO paper_v13_migrations VALUES(16,?,NULL)", (self.now,))
                 conn.commit()
                 balances = paper.free_balances(conn)
@@ -271,12 +273,12 @@ class PaperContractTests(unittest.TestCase):
                     selected = ",".join(columns) if name == "paper_v12_trades" else "*"
                     self.assertEqual([tuple(row) for row in migrated.execute(
                         "SELECT " + selected + " FROM " + name + " ORDER BY 1")], snapshots[name])
-                self.assertEqual(migrated.execute("SELECT MAX(version) FROM paper_v13_migrations").fetchone()[0], 17)
+                self.assertEqual(migrated.execute("SELECT MAX(version) FROM paper_v13_migrations").fetchone()[0], 18)
                 self.assertEqual(migrated.execute("PRAGMA quick_check").fetchone()[0], "ok")
                 self.assertFalse(reset.reset_virtual_bankroll(migrated, "synthetic-v15-reset")["applied"])
                 self.assertEqual(paper.free_balances(migrated), balances)
                 backup_path = migrated.execute(
-                    "SELECT backup_path FROM paper_v13_migrations WHERE version=17").fetchone()[0]
+                    "SELECT backup_path FROM paper_v13_migrations WHERE version=18").fetchone()[0]
                 with sqlite3.connect(backup_path) as backup:
                     self.assertEqual(paper.free_balances(backup), balances)
                     self.assertNotIn("fixture_key", {r[1] for r in backup.execute("PRAGMA table_info(paper_v12_trades)")})

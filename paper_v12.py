@@ -19,7 +19,7 @@ import shutil
 import sqlite3
 import time
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from pathlib import Path
@@ -66,7 +66,7 @@ PAPER_LIVE_ENABLED = os.getenv("PAPER_LIVE_ENABLED", "1").strip().lower() in {"1
 MAX_LIVE_EVIDENCE_SECONDS = 3.0
 MAX_ENTRY_EVIDENCE_BYTES = 8192
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 MIGRATION_RESERVE_BYTES = 32 * 1024 * 1024
 LOG = logging.getLogger("paper_v13")
 TRADE_COLUMNS_V13 = {
@@ -87,6 +87,9 @@ TRADE_COLUMNS_V13 = {
     "sx_payout_fee_cents": "INTEGER",
     "contract_evidence_json": "TEXT",
     "fixture_key": "TEXT",
+    "entry_signal_key": "TEXT",
+    "entry_poly_price": "REAL",
+    "entry_sx_price": "REAL",
 }
 
 
@@ -470,9 +473,25 @@ def open_database(path=PAPER_DB):
         for name, kind in TRADE_COLUMNS_V13.items():
             if name not in existing_columns:
                 conn.execute(f"ALTER TABLE paper_v12_trades ADD COLUMN {name} {kind}")
-        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS paper_v16_fixture_once "
-                     "ON paper_v12_trades(fixture_key) WHERE fixture_key IS NOT NULL "
+        # The old unique fixture index enforced one operation per match.
+        # Replace it only inside this backed-up, atomic schema migration.
+        conn.execute("DROP INDEX IF EXISTS paper_v16_fixture_once")
+        conn.execute("CREATE INDEX IF NOT EXISTS paper_v18_fixture_lookup "
+                     "ON paper_v12_trades(fixture_key,created_epoch) "
+                     "WHERE fixture_key IS NOT NULL AND status<>'RESET_ARCHIVED'")
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS paper_v18_signal_unique "
+                     "ON paper_v12_trades(fixture_key,entry_signal_key) "
+                     "WHERE fixture_key IS NOT NULL AND entry_signal_key IS NOT NULL "
                      "AND status<>'RESET_ARCHIVED'")
+        # Legacy sports had no fixture key; identify them from the frozen
+        # sport, game start and participant names. Never rewrite a keyed row.
+        for tid, sport, start, event in conn.execute(
+                "SELECT id,sport,game_start_epoch,event FROM paper_v12_trades "
+                "WHERE fixture_key IS NULL AND status<>'RESET_ARCHIVED'").fetchall():
+            key = generic_fixture_key(sport, start, event.split(" vs "))
+            if key is not None:
+                conn.execute("UPDATE paper_v12_trades SET fixture_key=? WHERE id=?",
+                             (key, tid))
         for name in ("poly", "sx"):
             conn.execute(
                 "INSERT OR IGNORE INTO paper_v12_wallets(platform, free_cents) VALUES (?,?)",
@@ -505,7 +524,7 @@ def free_balances(conn):
     ).fetchall())
 
 
-def allocation_budget(conn):
+def allocation_budget(conn, fixture_key=None):
     """Read both wallets and committed cost in one consistent SQL snapshot.
 
     Open operations and cases awaiting review keep their debits reserved.
@@ -522,14 +541,19 @@ def allocation_budget(conn):
                            THEN sx_debit_cents ELSE 0 END),0)
         FROM paper_v12_trades
     """).fetchone()
-    return bankroll.budget_for_entry(
+    budget = bankroll.budget_for_entry(
         {"poly": free_poly, "sx": free_sx},
         {"poly": reserved_poly, "sx": reserved_sx},
     )
+    if fixture_key is None:
+        return budget
+    game_cap = budget.total_equity_cents * MAX_FIXTURE_EXPOSURE_BPS // 10_000
+    game_remaining = max(0, game_cap - fixture_open_exposure(conn, fixture_key))
+    return replace(budget, total_cap_cents=min(budget.total_cap_cents, game_remaining))
 
 
 def contract_fixture_key(pair):
-    """One virtual operation per new-sport fixture, across its propositions."""
+    """Verified event identity shared by propositions of soccer/hockey."""
     sport = pair.get("sx", {}).get("sport")
     if sport not in CONTRACT_SPORTS:
         return None
@@ -549,6 +573,147 @@ def event_key(pair):
     poly_id = str(pair["poly"]["id"])
     sx_hash = str(pair["sx"]["hash"])
     return hashlib.sha256(f"{poly_id}|{sx_hash}".encode()).hexdigest()
+
+
+# Repeated entries are still virtual and bounded per *fixture*, not just per
+# market. Defaults are intentionally conservative and independent of price feeds.
+MAX_FIXTURE_EXPOSURE_BPS = 3_000  # 30% of total accounting equity
+MAX_TRADES_PER_FIXTURE = 3
+MIN_FIXTURE_ENTRY_GAP_SECONDS = 90
+MIN_REPEAT_PRICE_DELTA = 0.015  # absolute implied probability, not decimal odds
+
+
+def generic_fixture_key(sport, game_start, teams):
+    """Stable identity for ordinary sports, including existing ledger rows."""
+    if not isinstance(sport, str) or sport not in ALLOWED_SPORTS:
+        return None
+    start = _epoch_or_none(game_start)
+    if start is None or not isinstance(teams, (tuple, list)) or len(teams) != 2:
+        return None
+    names = []
+    for team in teams:
+        if not isinstance(team, str):
+            return None
+        name = " ".join(team.casefold().split())
+        if not name or len(name) > 256:
+            return None
+        names.append(name)
+    if names[0] == names[1]:
+        return None
+    raw = json.dumps([sport, start, sorted(names)], ensure_ascii=False,
+                     separators=(",", ":"))
+    return sport + ":fixture:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def fixture_key_for_pair(pair):
+    try:
+        if pair["sx"]["sport"] in CONTRACT_SPORTS:
+            return contract_fixture_key(pair)
+        # A match without an SX event identifier cannot be safely grouped:
+        # old standalone fixtures may intentionally reuse names/time.
+        ident = pair["sx"].get("event_id")
+        if type(ident) not in (str, int) or isinstance(ident, bool) or not str(ident).strip():
+            return None
+        return generic_fixture_key(pair["sx"]["sport"], pair["sx"]["start"],
+                                   pair["sx"]["teams"])
+    except (KeyError, TypeError, AttributeError):
+        return None
+
+
+def fixture_open_exposure(conn, fixture_key):
+    if not fixture_key:
+        return 0
+    return int(conn.execute(
+        "SELECT COALESCE(SUM(poly_debit_cents+sx_debit_cents),0) "
+        "FROM paper_v12_trades WHERE fixture_key=? "
+        "AND status IN ('OPEN_CONDITIONAL','REVIEW_REQUIRED')",
+        (fixture_key,)).fetchone()[0])
+
+
+def _implied_prices(opening_odds):
+    if not isinstance(opening_odds, (list, tuple)) or len(opening_odds) != 2:
+        return None
+    result = []
+    for value in opening_odds:
+        number = _finite_number(value)
+        if number is None or number <= 1:
+            return None
+        result.append(1.0 / number)
+    return tuple(result)
+
+
+def _observed_state(stage, evidence):
+    if stage != "LIVE_CONFIRMADO" or not isinstance(evidence, dict):
+        return None, None
+    def clean(key):
+        value = evidence.get(key)
+        if not isinstance(value, str):
+            return None
+        normalized = " ".join(value.casefold().split())[:120]
+        return normalized or None
+    return clean("score"), clean("period")
+
+
+def entry_signal_key(pair, stage, opening_odds=None, live_evidence=None):
+    """Persistent snapshot identity. The UNIQUE index suppresses exact repeats."""
+    prices = _implied_prices(opening_odds)
+    score, period = _observed_state(stage, live_evidence)
+    payload = (event_key(pair), stage, score, period,
+               tuple(round(v * 100) for v in prices) if prices else None)
+    return hashlib.sha256(
+        json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+
+
+def fixture_entry_block_reason(conn, fixture_key, now_epoch=None, *,
+                               pair=None, stage=None, opening_odds=None,
+                               live_evidence=None):
+    """Conservative duplicate + cooldown check. Call again under BEGIN IMMEDIATE.
+
+    A second quote on the same market pair must have a proven live state
+    change or a meaningful price change. Another proposition may be valid
+    after the global fixture cooldown. Never infer a score from the clock.
+    """
+    if fixture_key is None:
+        return None
+    rows = conn.execute(
+        "SELECT poly_market,sx_market,created_epoch,stage,entry_evidence_json,"
+        "entry_poly_price,entry_sx_price FROM paper_v12_trades "
+        "WHERE fixture_key=? AND status<>'RESET_ARCHIVED' "
+        "ORDER BY created_epoch DESC,id DESC",
+        (fixture_key,)).fetchall()
+    if not rows:
+        return None
+    if len(rows) >= MAX_TRADES_PER_FIXTURE:
+        return "limite_operacoes_jogo"
+    current = int(time.time() if now_epoch is None else now_epoch)
+    if current < rows[0][2] + MIN_FIXTURE_ENTRY_GAP_SECONDS:
+        return "intervalo_minimo_jogo"
+    if pair is None or stage is None:
+        return None  # The later, locked check also verifies novelty.
+    new_score, new_period = _observed_state(stage, live_evidence)
+    new_prices = _implied_prices(opening_odds)
+    for poly_id, sx_id, _created, old_stage, raw, p_old, s_old in rows:
+        if poly_id != str(pair["poly"]["id"]) or sx_id != str(pair["sx"]["hash"]):
+            continue
+        try:
+            old_evidence = json.loads(raw) if raw else {}
+        except (ValueError, TypeError):
+            old_evidence = {}
+        old_score, old_period = _observed_state(old_stage, old_evidence)
+        state_changed = bool(
+            (new_score and new_score != old_score)
+            or (new_period and old_period and new_period != old_period)
+        )
+        price_changed = bool(
+            new_prices and all(type(v) in (int, float) and math.isfinite(v)
+                               for v in (p_old, s_old))
+            and (abs(new_prices[0]-p_old) >= MIN_REPEAT_PRICE_DELTA
+                 or abs(new_prices[1]-s_old) >= MIN_REPEAT_PRICE_DELTA)
+        )
+        if not (state_changed or price_changed):
+            return "mesma_oportunidade"
+    return None
 
 
 def open_exposure(conn):
@@ -850,7 +1015,12 @@ def book_shadow_trade(conn, pair, quote, stage, now_epoch=None,
                                    separators=(",", ":"), allow_nan=False)
                          if fee_context is not None else None)
 
-    eid = event_key(pair)
+    # A fixture may have several distinct opportunities. The ledger row gets
+    # a unique ID; the snapshot hash + locked checks enforce deduplication.
+    fixture = fixture_key_for_pair(pair)
+    signal_key = entry_signal_key(pair, stage, opening_odds, live_evidence) if fixture else None
+    signal_prices = _implied_prices(opening_odds)
+    eid = uuid.uuid4().hex if fixture else event_key(pair)
     now_epoch = int(time.time() if now_epoch is None else now_epoch)
     game_start = _epoch_or_none(pair["sx"].get("start"))
     poly_token_id = str(pair.get("poly_asset") or "").strip() or None
@@ -867,17 +1037,18 @@ def book_shadow_trade(conn, pair, quote, stage, now_epoch=None,
             return None
         if valid_until_mono is not None:
             now_epoch = int(time.time())
-        if conn.execute("SELECT 1 FROM paper_v12_trades WHERE event_key=?", (eid,)).fetchone():
+        if fixture is None and conn.execute(
+                "SELECT 1 FROM paper_v12_trades WHERE event_key=?", (eid,)).fetchone():
             conn.rollback()
             return None
-        if fixture is not None and conn.execute(
-                "SELECT 1 FROM paper_v12_trades WHERE fixture_key=? AND status<>'RESET_ARCHIVED'",
-                (fixture,)).fetchone():
+        if fixture_entry_block_reason(
+                conn, fixture, now_epoch, pair=pair, stage=stage,
+                opening_odds=opening_odds, live_evidence=live_evidence):
             conn.rollback()
             return None
         # Recompute under the writer lock: a quote selected before another
         # operation/settlement cannot consume the newly protected reserve.
-        allocation = allocation_budget(conn)
+        allocation = allocation_budget(conn, fixture)
         if not _fits_allocation(quote, allocation):
             conn.rollback()
             return None
@@ -899,8 +1070,9 @@ def book_shadow_trade(conn, pair, quote, stage, now_epoch=None,
             conditional_payout_cents, conditional_profit_cents, status, note,
             game_start_epoch, poly_token_id, sx_outcome_one, entry_evidence_json,
             bankroll_evidence_json, fee_evidence_json, poly_net_payout_cents,
-            sx_net_payout_cents, sx_payout_fee_cents, contract_evidence_json, fixture_key
-          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'OPEN_CONDITIONAL',?,?,?,?,?,?,?,?,?,?,?,?)
+            sx_net_payout_cents, sx_payout_fee_cents, contract_evidence_json, fixture_key,
+            entry_signal_key, entry_poly_price, entry_sx_price
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'OPEN_CONDITIONAL',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         """, (
             eid, now_epoch, pair["sx"]["sport"],
             " vs ".join(pair["sx"]["teams"]), str(pair["poly"]["id"]),
@@ -914,7 +1086,9 @@ def book_shadow_trade(conn, pair, quote, stage, now_epoch=None,
             game_start, poly_token_id, sx_outcome_one, evidence_json, bankroll_evidence,
             fee_evidence_json, quote.poly_net_payout_cents, quote.sx_net_payout_cents,
             quote.sx_payout_fee_cents if fee_context is not None else None,
-            contract_json, fixture,
+            contract_json, fixture, signal_key,
+            signal_prices[0] if signal_prices else None,
+            signal_prices[1] if signal_prices else None,
         ))
         trade_id = result.lastrowid
         if opening_odds is not None:
@@ -1096,6 +1270,11 @@ def format_open_message(conn, trade_id, odds_poly=None, odds_sx=None,
         f"🧪 {'DEMONSTRAÇÃO FICTÍCIA' if demo else 'APOSTA VIRTUAL'} #{trade_id}",
         _game_line(record),
         _phase_line(record),
+        *([f"🔁 {conn.execute('SELECT COUNT(*) FROM paper_v12_trades WHERE fixture_key=? AND status<>? AND id<=?', (record['fixture_key'], 'RESET_ARCHIVED', trade_id)).fetchone()[0]}.ª entrada neste jogo"]
+          if record["fixture_key"] and conn.execute(
+              "SELECT COUNT(*) FROM paper_v12_trades WHERE fixture_key=? "
+              "AND status<>? AND id<=?", (record["fixture_key"], "RESET_ARCHIVED", trade_id)
+          ).fetchone()[0] > 1 else []),
         f"📅 Início: {game_time}",
         *contract_lines,
         "",
@@ -1563,13 +1742,17 @@ def try_paper_entry(conn, pair, poly_levels, sx_levels, fx, stage, skew,
         return None
     if fx <= 0 or fx >= 10:
         return None
-    eid = event_key(pair)
-    if conn.execute("SELECT 1 FROM paper_v12_trades WHERE event_key=?", (eid,)).fetchone():
+    fixture = fixture_key_for_pair(pair)
+    if fixture is None and conn.execute(
+            "SELECT 1 FROM paper_v12_trades WHERE event_key=?",
+            (event_key(pair),)).fetchone():
+        return None
+    if fixture_entry_block_reason(conn, fixture):
         return None
     free = free_balances(conn)
     quote = select_shadow_quote(
         poly_levels, sx_levels, fx, free["poly"], free["sx"],
-        allocation=allocation_budget(conn), fee_context=fee_context,
+        allocation=allocation_budget(conn, fixture), fee_context=fee_context,
     )
     if not quote:
         return None

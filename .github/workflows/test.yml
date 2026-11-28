@@ -15,6 +15,7 @@ on:
       - v16-sports-20261127
       - v16-live-priority-20261127
       - v16-compact-messages-20261128
+      - v17-repeat-fixture-20261128
   pull_request:
     branches:
       - main
@@ -139,3 +140,4 @@ jobs:
           python test_paper_contracts_v16.py
           python test_monitor_priority_v16.py
           python test_telegram_tables_v16.py
+          python test_repeat_fixture_v17.py
