@@ -108,7 +108,7 @@ class PaperContractTests(unittest.TestCase):
             second, [(.4, 1000)], [(.5, 1000)], time.monotonic(), time.monotonic(),
             1, self.conn, "PRE_JOGO", fee_context=self.quote(second).fee_context, audit=audit)
         self.assertIsNone(opened)
-        self.assertEqual(reason, "jogo_ja_registado")
+        self.assertEqual(reason, "intervalo_minimo_jogo")
 
     def test_simultaneous_different_propositions_cannot_both_debit(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -278,7 +278,7 @@ class PaperContractTests(unittest.TestCase):
                 self.assertFalse(reset.reset_virtual_bankroll(migrated, "synthetic-v15-reset")["applied"])
                 self.assertEqual(paper.free_balances(migrated), balances)
                 backup_path = migrated.execute(
-                    "SELECT backup_path FROM paper_v13_migrations WHERE version=17").fetchone()[0]
+                    "SELECT backup_path FROM paper_v13_migrations WHERE version=18").fetchone()[0]
                 with sqlite3.connect(backup_path) as backup:
                     self.assertEqual(paper.free_balances(backup), balances)
                     self.assertNotIn("fixture_key", {r[1] for r in backup.execute("PRAGMA table_info(paper_v12_trades)")})
