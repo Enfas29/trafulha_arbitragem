@@ -78,7 +78,7 @@ def main():
     first, second = simulate()
     assert "DEMONSTRAÇÃO FICTÍCIA" in first
     assert "RESULTADO DEMONSTRATIVO" in second
-    assert "Saldo" not in first or "Carteira Polymarket" in first
+    assert "SALDOS APÓS A ENTRADA" in first and "Polymarket" in first and "SX Bet" in first
     assert "Resultado líquido" in second
     if args.self_test:
         print("✅ DEMO V12: débito, crédito, saldos e mensagens (sem rede) OK")

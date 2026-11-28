@@ -191,7 +191,8 @@ class MonitorOpportunitiesTests(unittest.TestCase):
         self.assertTrue(all(amount >= 30000 for amount in paper.free_balances(self.ledger).values()))
         self.assertLessEqual(total, 40000)
         notice = self.ledger.execute("SELECT message,sent_epoch FROM paper_v12_open_notifications").fetchone()
-        self.assertIn("Comissão SX se vencer", notice[0])
+        self.assertIn("taxas incluídas", notice[0])
+        self.assertIn("Retorno previsto: " + paper.eur(trade["conditional_payout_cents"]), notice[0])
         self.assertIsNone(notice[1])
         decision = self.decisions()[0]
         detail = json.loads(decision["details_json"])

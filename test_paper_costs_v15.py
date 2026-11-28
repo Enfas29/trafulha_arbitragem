@@ -126,7 +126,8 @@ class PaperCostTests(unittest.TestCase):
         after = paper.free_balances(self.conn)
         self.assertIsNone(paper.settle_verified_outcomes(self.conn, ident, False, True, expected))
         self.assertEqual(paper.free_balances(self.conn), after)
-        self.assertIn("1,00 € (já descontada)", paper.format_settlement_message(self.conn, ident))
+        self.assertEqual(row["sx_payout_fee_cents"], 100)
+        self.assertIn("Resultado líquido: +6,67 €", paper.format_settlement_message(self.conn, ident))
 
     def test_poly_win_does_not_pay_sx_losing_leg_fee(self):
         ident, quote = self.book()
@@ -134,7 +135,8 @@ class PaperCostTests(unittest.TestCase):
                                                evidence_for(self.conn, ident, True, False))
         self.assertEqual(result, 7.67)
         self.assertEqual(paper.trade_details(self.conn, ident)["poly_credit_cents"], 10000)
-        self.assertIn("0,00 € (já descontada)", paper.format_settlement_message(self.conn, ident))
+        self.assertEqual(paper.trade_details(self.conn, ident)["sx_credit_cents"], 0)
+        self.assertIn("Resultado líquido: +7,67 €", paper.format_settlement_message(self.conn, ident))
 
     def test_both_losing_legs_never_charge_a_payout_fee(self):
         ident, _ = self.book()
@@ -153,13 +155,17 @@ class PaperCostTests(unittest.TestCase):
         self.assertEqual(paper.free_balances(self.conn), before)
         self.assertEqual(paper.trade_details(self.conn, ident)["status"], "OPEN_CONDITIONAL")
 
-    def test_open_notice_explains_both_returns_and_sx_contingent_fee(self):
+    def test_open_notice_summarizes_minimum_net_return_and_retains_fee_audit(self):
         ident, _ = self.book()
         text = paper.format_open_message(self.conn, ident)
-        self.assertIn("Crédito líquido se vencer Polymarket: 100,00 €", text)
-        self.assertIn("Crédito líquido se vencer SX Bet: 99,00 €", text)
-        self.assertIn("Comissão SX se vencer", text)
-        self.assertIn("menor dos dois retornos", text)
+        self.assertIn("Retorno previsto: 99,00 €", text)
+        self.assertIn("Lucro previsto: +6,67 € (+7,22%)", text)
+        self.assertIn("taxas incluídas", text)
+        self.assertIn("Previsão sujeita à liquidação normal nas duas plataformas.", text)
+        row = paper.trade_details(self.conn, ident)
+        self.assertEqual(row["poly_net_payout_cents"], 10000)
+        self.assertEqual(row["sx_net_payout_cents"], 9900)
+        self.assertEqual(row["sx_payout_fee_cents"], 100)
 
     def test_legacy_migration_preserves_wallets_and_legacy_credit_contract(self):
         with tempfile.TemporaryDirectory() as directory:
