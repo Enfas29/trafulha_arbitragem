@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+import requests
 import argparse
 import json
 import logging
@@ -39,15 +39,16 @@ def classify(title):
 def public_get(url, params):
     if url not in (POLY_API, KALSHI_API):
         raise ValueError("Endereco nao permitido")
-    request = Request(url + "?" + urlencode(params),
-                      headers={"Accept": "application/json",
-                               "User-Agent": "TrafulhaMarketsPaper/0.1"},
-                      method="GET")
-    with urlopen(request, timeout=10) as response:
-        body = response.read(4_000_001)
-    if len(body) > 4_000_000:
+    response = requests.get(url, params=params, timeout=10,
+                            headers={"Accept": "application/json",
+                                     "User-Agent": "PaperTradingV13/1.0"},
+                            allow_redirects=False)
+    if response.status_code >= 300 and response.status_code < 400:
+        raise ValueError("Redirecionamento inesperado")
+    response.raise_for_status()
+    if len(response.content) > 4_000_000:
         raise ValueError("Resposta demasiado grande")
-    return json.loads(body)
+    return response.json()
 
 
 def short(value):
@@ -166,7 +167,7 @@ def scan(conn, source_poly=polylists, source_kalshi=kalshilists, now=None):
             try:
                 datasets[name] = future.result()
             except Exception as exc:
-                errors[name] = type(exc).__name__
+                errors[name] = type(exc).__name__ + (":" + str(exc.response.status_code) if isinstance(exc, requests.HTTPError) and exc.response is not None else "")
                 datasets[name] = []
     items = datasets["polymarket"] + datasets["kalshi"]
     count = matches_for_review(items)
