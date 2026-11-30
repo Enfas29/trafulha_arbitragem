@@ -173,7 +173,7 @@ class SportsKalshiScanner:
         begin=self.clock()
         try:
             catalog,ignored=self._catalog()
-        except (requests.RequestException,ValueError) as exc:
+        except Exception as exc:
             return {"status":"kalshi_catalog_unavailable",
                     "error":type(exc).__name__,"markets":0,
                     "verified_cross_pairs":0,"paper_trades":0}
@@ -198,7 +198,7 @@ class SportsKalshiScanner:
                 pages+=entry["pages"]
                 partial=partial or entry["partial"]
                 sample.extend(entry["samples"][:max(0,8-len(sample))])
-            except (requests.RequestException,ValueError) as exc:
+            except Exception as exc:
                 faults[item["ticker"]]=type(exc).__name__
                 partial=True
         return {
