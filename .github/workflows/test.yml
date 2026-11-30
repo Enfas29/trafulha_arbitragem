@@ -141,3 +141,8 @@ jobs:
           python test_monitor_priority_v16.py
           python test_telegram_tables_v16.py
           python test_repeat_fixture_v17.py
+
+      - name: Testar Kalshi Sports V18 (offline; sem ordens)
+        run: |
+          python test_sports_kalshi_v18.py
+          python -m py_compile sports_kalshi_v18.py monitor_v11.py
