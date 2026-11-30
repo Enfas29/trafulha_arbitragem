@@ -36,7 +36,7 @@ SPORT_TERMS = {
     "american_football": ("nfl", "american football", "college football"),
 }
 SPORT_PREFIXES = ("KXNBA", "KXNHL", "KXNFL", "KXMLB", "KXMLS", "KXNCA", "KXEPL", "KXUCL")
-MAX_PAGE_BYTES = 5_000_000
+MAX_PAGE_BYTES = 32_000_000
 
 
 def sport_of(series):
@@ -175,7 +175,9 @@ class SportsKalshiScanner:
             catalog,ignored=self._catalog()
         except Exception as exc:
             return {"status":"kalshi_catalog_unavailable",
-                    "error":type(exc).__name__,"markets":0,
+                    "error":type(exc).__name__,
+                    "reason":str(exc)[:100] if isinstance(exc, ValueError) else "network_error",
+                    "markets":0,
                     "verified_cross_pairs":0,"paper_trades":0}
         if not catalog:
             return {"status":"kalshi_no_sports_series","markets":0,
