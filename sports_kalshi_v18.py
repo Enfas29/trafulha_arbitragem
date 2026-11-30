@@ -28,7 +28,7 @@ MAX_SERIES = max(2, min(24, int(os.getenv("SPORTS_KALSHI_SERIES_PER_PASS", "8"))
 MAX_PAGES = max(1, min(3, int(os.getenv("SPORTS_KALSHI_PAGES_PER_SERIES", "1"))))
 CATALOG_TTL = 3600
 SPORT_TERMS = {
-    "soccer": ("soccer", "football", "uefa", "champions league", "premier league", "la liga", "mls"),
+    "soccer": ("soccer", "football", "uefa", "champions league", "premier league", "la liga", "mls", "epl"),
     "basketball": ("basketball", "nba", "wnba", "ncaa basketball"),
     "hockey": ("hockey", "nhl"),
     "baseball": ("baseball", "mlb"),
@@ -145,7 +145,7 @@ class SportsKalshiScanner:
                 if i < len(groups.get(sport,())):
                     interleaved.append(groups[sport][i])
         self.catalog, self.catalog_time = interleaved,now
-        return series,dict(ignored)
+        return self.catalog,dict(ignored)
 
     def _query_series(self, item):
         count=0
