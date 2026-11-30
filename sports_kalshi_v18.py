@@ -117,9 +117,34 @@ class SportsKalshiScanner:
                 continue
             series.append({"ticker":ticker,"sport":sport,
                            "title":str(raw.get("title") or "")[:160]})
-        series.sort(key=lambda x:(0 if x["ticker"].upper().startswith(SPORT_PREFIXES) else 1,
-                                   x["ticker"]))
-        self.catalog, self.catalog_time = series,now
+        # Prevent huge alphabetical blocks (e.g. EPL first-half derivatives)
+        # from crowding out basketball, hockey, tennis and other sports.
+        def rank(item):
+            title = item["title"].casefold()
+            ticker = item["ticker"].upper()
+            derivative = bool(re.search(
+                r"(first half|1st half|2nd half|quarter|spread|handicap|"
+                r"exact score|correct score|total goals|both teams|btts|"
+                r"1H|2H|SPREAD|SCORE|TOTAL|BTTS)", title + " " + ticker,
+                re.I))
+            winner = bool(re.search(
+                r"\b(win|winner|moneyline|match result|game result|to win)\b",
+                title))
+            return (int(derivative), 0 if winner else 1,
+                    0 if ticker.startswith(SPORT_PREFIXES) else 1, ticker)
+        groups = {}
+        for item in series:
+            groups.setdefault(item["sport"],[]).append(item)
+        for group in groups.values():
+            group.sort(key=rank)
+        order = ("soccer","basketball","hockey","baseball",
+                 "tennis","american_football","unknown")
+        interleaved=[]
+        for i in range(max(map(len,groups.values()),default=0)):
+            for sport in order:
+                if i < len(groups.get(sport,())):
+                    interleaved.append(groups[sport][i])
+        self.catalog, self.catalog_time = interleaved,now
         return series,dict(ignored)
 
     def _query_series(self, item):

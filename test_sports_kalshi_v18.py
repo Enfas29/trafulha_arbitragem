@@ -68,6 +68,31 @@ class KalshiV18Tests(unittest.TestCase):
         self.assertEqual(result["status"],"kalshi_catalog_unavailable")
         self.assertEqual(result["paper_trades"],0)
 
+    def test_sport_rotation_avoids_soccer_first_half_monopoly(self):
+        def fake(url, params):
+            if url == k.SERIES:
+                return {"series": [
+                    {"ticker": "KXEPL1H", "category": "Sports",
+                     "title": "EPL 1st Half match winner"},
+                    {"ticker": "KXEPLGAME", "category": "Sports",
+                     "title": "Premier League game winner"},
+                    {"ticker": "KXNBAGAME", "category": "Sports",
+                     "title": "NBA game winner"},
+                    {"ticker": "KXNHLGAME", "category": "Sports",
+                     "title": "NHL game winner"},
+                    {"ticker": "KXMLBGAME", "category": "Sports",
+                     "title": "MLB game winner"},
+                ]}
+            return {"markets": [], "cursor": ""}
+        scanner=k.SportsKalshiScanner(getter=fake,clock=lambda:100)
+        self.addCleanup(scanner.stop)
+        catalog, errors=scanner._catalog()
+        self.assertEqual(errors,{})
+        self.assertEqual([x["sport"] for x in catalog[:4]],
+                         ["soccer","basketball","hockey","baseball"])
+        self.assertEqual(catalog[0]["ticker"],"KXEPLGAME")
+        self.assertEqual(catalog[-1]["ticker"],"KXEPL1H")
+
     def test_bounded_rotation_and_cache(self):
         visits=[]
         def fake(url,params):
