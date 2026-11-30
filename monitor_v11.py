@@ -41,9 +41,10 @@ from parallel_books_v15 import ParallelBooks
 from market_costs_v15 import FeeProvider, FeeContext
 import decision_audit_v15 as decision_audit
 import market_contracts_v16 as contracts
+from sports_kalshi_v18 import SportsKalshiScanner
 
 LOG = logging.getLogger("monitor_v11")
-APP_VERSION = "17.0.0"
+APP_VERSION = "18.0.0"
 CATALOG_GAMES = None
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 
@@ -98,6 +99,8 @@ PAPER_V12_ENABLED = os.getenv("PAPER_V12_ENABLED", "0").strip().lower() in {"1",
 SX_WS_V12_ENABLED = os.getenv("SX_WS_V12_ENABLED", "0").strip().lower() in {"1", "true", "yes"}
 POLY_WS_V12_ENABLED = os.getenv("POLY_WS_V12_ENABLED", "0").strip().lower() in {"1", "true", "yes"}
 PAPER_RESULTS_ENABLED = os.getenv("PAPER_RESULTS_ENABLED", "1").strip().lower() in {"1", "true", "yes"}
+# Independent Kalshi sports discovery, public GET only. Never books a trade.
+KALSHI_SPORTS_ENABLED = os.getenv("KALSHI_SPORTS_ENABLED", "1").strip().lower() in {"1", "true", "yes"}
 
 # Continua a usar os filtros conservadores de winner/moneyline do V11.
 bot.MAX_POLY_SERIES = min(120, max(10, int(os.getenv("MONITOR_POLY_SERIES", "60"))))
@@ -1445,6 +1448,9 @@ def main(once=False):
         raise SystemExit("PAPER_RESET exige Paper ativo e câmbio válido; reset não aplicado")
     if paper_conn is not None and not once:
         apply_requested_reset(paper_conn)
+    kalshi_scanner = SportsKalshiScanner() if KALSHI_SPORTS_ENABLED else None
+    if kalshi_scanner is not None:
+        LOG.info('KALSHI_SPORTS_V18 | public GET discovery ON | cross venue trading OFF')
     fee_provider = FeeProvider() if paper_conn is not None else None
     read_pool = ParallelBooks(fetch_books, BOOK_READ_WORKERS) if not once else None
     catalog_generation = 0
@@ -1540,6 +1546,12 @@ def main(once=False):
                         and not fee_provider.thread.is_alive()):
                     raise RuntimeError("Worker de custos oficiais parou")
                 last_health_check = started
+            if kalshi_scanner is not None:
+                if once:
+                    if iteration == 0:
+                        kalshi_scanner.once()
+                else:
+                    kalshi_scanner.tick()
             if started - last_prune >= 60 or last_prune == 0:
                 try:
                     removed = prune_observations(conn)
@@ -1692,6 +1704,8 @@ def main(once=False):
     except KeyboardInterrupt:
         LOG.info("Monitor interrompido.")
     finally:
+        if kalshi_scanner is not None:
+            kalshi_scanner.stop()
         if read_pool is not None:
             read_pool.stop()
         if fee_provider is not None:
