@@ -146,3 +146,8 @@ jobs:
         run: |
           python test_sports_kalshi_v18.py
           python -m py_compile sports_kalshi_v18.py monitor_v11.py
+
+      - name: Testar cobertura e diagnósticos V18 (offline)
+        run: |
+          python test_discovery_coverage_v18.py
+          python -m py_compile monitor_v11.py
