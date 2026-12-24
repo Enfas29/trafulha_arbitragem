@@ -1089,6 +1089,46 @@ def format_summary(stats, catalog_count, window_hours=6, fx_available=False):
     ])
 
 
+def format_discovery_coverage(stats, *, catalog_games=None):
+    """Distinguish source inventory, actual matched games and rejected rules.
+
+    A platform count is *not* an arbitrage and the report must not imply it is.
+    Keep the output bounded for Telegram and safe for incomplete discoveries.
+    """
+    poly = stats.get("poly") or {}
+    sx = stats.get("sx") or {}
+    matched = stats.get("matching") or {}
+    def top_sports(source):
+        by = source.get("markets_by_sport") or {}
+        if not isinstance(by, dict):
+            return "sem dados"
+        items = sorted(((str(k), int(v)) for k, v in by.items()
+                        if isinstance(v, int) and not isinstance(v, bool) and v > 0),
+                       key=lambda pair: (-pair[1], pair[0]))
+        return ", ".join(f"{key} {count}" for key, count in items[:6]) or "sem dados"
+    blocked_poly = sum(int(value) for key, value in poly.items()
+                       if key.startswith("contract_poly_") and
+                       isinstance(value, int) and not isinstance(value, bool))
+    blocked_sx = sum(int(value) for key, value in sx.items()
+                     if key.startswith("contract_sx_") and
+                     isinstance(value, int) and not isinstance(value, bool))
+    matched_markets = matched.get("matched_sx_market", 0)
+    lines = [
+        "🔍 COBERTURA DE MERCADOS (não são arbitragens)",
+        f"Polymarket elegíveis: {poly.get('markets', 'N/D')} | {top_sports(poly)}",
+        f"SX.bet elegíveis: {sx.get('markets', 'N/D')} | {top_sports(sx)}",
+        f"Jogos comuns confirmados: {catalog_games if catalog_games is not None else 'N/D'}",
+        f"Mercados SX correspondentes: {matched_markets} | direções: {matched.get('directions', 'N/D')}",
+        f"Regras Poly não reconhecidas: {blocked_poly} | SX: {blocked_sx}",
+        f"Sem par Polymarket por modalidade: {matched.get('no_poly_sport', 0)}",
+        "Kalshi: descoberta em separado; ainda não entra na arbitragem",
+        "⚠️ Mais jogos nas plataformas não garantem diferenças de preço lucrativas.",
+    ]
+    if poly.get("complete") is False or sx.get("complete") is False:
+        lines.append("⚠️ Catálogo incompleto nesta passagem (limites/rotação).")
+    return "\n".join(lines)
+
+
 def report_due(conn, now_epoch=None):
     now_epoch = int(time.time() if now_epoch is None else now_epoch)
     last = conn.execute("""
@@ -1116,6 +1156,9 @@ def send_summary(conn, catalog_count, startup=False, now_epoch=None, paper_conn=
     stats = summary(conn, since_hours=hours, now_epoch=now_epoch)
     message = format_summary(
         stats, catalog_count, window_hours=hours, fx_available=bot.FX > 0
+    )
+    message += "\n" + format_discovery_coverage(
+        bot.DISCOVERY_STATS, catalog_games=CATALOG_GAMES
     )
     if paper_conn is not None:
         totals = paper.paper_summary(paper_conn)
